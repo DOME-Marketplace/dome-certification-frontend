@@ -1,4 +1,5 @@
 import {
+  CertificateOverride,
   ComplianceProfile,
   CompliancesStandards,
   CompliancesToValidate,
@@ -213,9 +214,12 @@ import { productSpecUrn } from '@utils/productUrn';
                   }} "
                   (click)="handlePdf(profile)"
                 >
-                  <i class="pi pi-file-pdf" style="font-size: 2rem"></i>
+                  <i
+                    [class]="profile.selfAttestation ? 'pi pi-list-check' : 'pi pi-file-pdf'"
+                    style="font-size: 2rem"
+                  ></i>
                   <p class="truncate w-32 text-sm mb-0">
-                    {{ profile.fileName }}.pdf
+                    {{ profile.selfAttestation ? profile.fileName : profile.fileName + '.pdf' }}
                   </p>
                   @if (profile.uploadedAt) {
                   <p class="text-xs text-gray-500 mb-0">{{ profile.uploadedAt | date: 'dd/MM/yyyy HH:mm' }}</p>
@@ -268,7 +272,41 @@ import { productSpecUrn } from '@utils/productUrn';
           {{ computedVc() | json }}
         </pre -->
 
-        @if(computedVc()){
+        @if(pdfSelected?.selfAttestation){
+        <div class="border rounded-lg p-4 overflow-auto" style="height: 80vh;">
+          <h5 class="m-0 text-lg">Self-attestation (form data)</h5>
+          <ul class="text-sm mt-2 mb-3">
+            <li>Signed by: {{ pdfSelected.selfAttestation.signatoryName ?? '—' }}
+              @if (pdfSelected.selfAttestation.signatoryCapacity) { ({{ pdfSelected.selfAttestation.signatoryCapacity }}) }
+              · {{ pdfSelected.selfAttestation.signatoryEmail ?? 'no e-mail' }}</li>
+            <li>Date: {{ pdfSelected.selfAttestation.date ?? '—' }} · form {{ pdfSelected.selfAttestation.formVersion ?? '—' }}
+              · rules {{ pdfSelected.selfAttestation.rulesVersion ?? '—' }}</li>
+            <li>Company: {{ pdfSelected.selfAttestation.companyLegalName ?? '—' }} ({{ pdfSelected.selfAttestation.companyVatId ?? '—' }})</li>
+            <li>Offering: {{ pdfSelected.selfAttestation.offeringName ?? '—' }}</li>
+            @if (pdfSelected.selfAttestation.sourceFile) {
+            <li>Recreated from the signed PDF {{ pdfSelected.selfAttestation.sourceFile }}</li>
+            }
+            <li>Closing declarations: {{ pdfSelected.selfAttestation.declarationsAccepted ? 'accepted' : 'NOT accepted' }}</li>
+          </ul>
+          @if (pdfSelected.selfAttestation.warnings?.length) {
+          <div class="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-sm text-amber-800">
+            @for (w of pdfSelected.selfAttestation.warnings; track $index) {
+            <div>{{ w }}</div>
+            }
+          </div>
+          }
+          <table class="w-full text-sm">
+            <tr class="text-left text-gray-500"><th class="py-1">Code</th><th>Answer</th><th>Note</th></tr>
+            @for (row of answerRows(pdfSelected); track row.code) {
+            <tr class="border-t border-gray-100" [class]="row.answer === 'yes' ? '' : 'bg-red-50'">
+              <td class="py-1 font-medium">{{ row.code }}</td>
+              <td>{{ row.answer }}</td>
+              <td class="text-xs text-gray-500">{{ row.remark }}</td>
+            </tr>
+            }
+          </table>
+        </div>
+        } @else if(computedVc()){
         <pdf-viewer
           [src]="computedVc() ? computedVc() : ''"
           [render-text]="true"
@@ -296,7 +334,7 @@ import { productSpecUrn } from '@utils/productUrn';
             [class]="pdfSelected?.id == profile.id ? 'border-blue-400 bg-blue-50' : 'border-gray-200'"
           >
             <div class="flex items-center gap-2 cursor-pointer" (click)="handlePdf(profile)">
-              <i class="pi pi-file-pdf text-red-500"></i>
+              <i [class]="profile.selfAttestation ? 'pi pi-list-check text-blue-600' : 'pi pi-file-pdf text-red-500'"></i>
               <span class="text-sm font-medium truncate flex-1">{{ profile.fileName }}</span>
               @if (profile.uploadedAt) {
               <span class="text-xs text-gray-500 whitespace-nowrap">{{ profile.uploadedAt | date: 'dd/MM/yyyy HH:mm' }}</span>
@@ -322,7 +360,14 @@ import { productSpecUrn } from '@utils/productUrn';
                 appendTo="body"
               />
               }
-              @if (getClassification(profile.id).type === 'self-attestation') {
+              @if (getClassification(profile.id).type === 'self-attestation' && getClassification(profile.id).answers) {
+              <span class="text-xs text-gray-600 self-center">
+                Form data: {{ yesCount(profile) }} of {{ answerRows(profile).length }} criteria answered yes
+                @if (profile.selfAttestation?.warnings?.length) {
+                · <span class="text-amber-700">{{ profile.selfAttestation.warnings.length }} warning(s), see the document</span>
+                }
+              </span>
+              } @else if (getClassification(profile.id).type === 'self-attestation') {
               <div class="flex gap-3 flex-wrap pt-1">
                 @for (domain of allDomains; track domain) {
                 <p-checkbox
@@ -483,6 +528,7 @@ import { productSpecUrn } from '@utils/productUrn';
           <app-table-compliance-criteria
             [documents]="selectedRow?.complianceProfiles"
             [fileClassifications]="fileClassifications()"
+            [(certificateOverrides)]="certificateOverrides"
           />
         </div>
       </div>
@@ -590,6 +636,8 @@ export class ModalProductDetails implements OnInit {
   tableCriteria!: TableComplianceCriteriaComponent;
 
   fileClassifications = signal<FileClassification[]>([]);
+  // Certificate coverage the certifier refused in the validate table (criterion + certificate + reason).
+  certificateOverrides = signal<CertificateOverride[]>([]);
   allDomains = ALL_DOMAINS;
   fileTypeOptions = [
     { label: 'Certificate', value: 'certificate' },
@@ -639,13 +687,17 @@ export class ModalProductDetails implements OnInit {
     this.handlePdf(this.pdfSelected);
     // Seed classifications on open so the certifier can classify documents on the product page
     // (the selectors now live here, not in the validate modal).
+    this.certificateOverrides.set([]);
+    // A self-attestation sent as JSON arrives pre-classified with its per-criterion answers; PDFs
+    // still start unclassified. The certifier can change either (e.g. discard the JSON).
     this.fileClassifications.set(
       (service.complianceProfiles ?? []).map((p) => ({
         profileId: p.id,
         fileName: p.fileName,
-        type: null,
+        type: p.selfAttestation ? 'self-attestation' : null,
         certName: null,
         coveredDomains: [],
+        answers: p.selfAttestation?.answers ?? null,
       }))
     );
   }
@@ -733,6 +785,7 @@ export class ModalProductDetails implements OnInit {
         type: null,
         certName: null,
         coveredDomains: [],
+        answers: null,
       }
     );
   }
@@ -742,13 +795,35 @@ export class ModalProductDetails implements OnInit {
   }
 
   onFileTypeChange(profileId: number, type: FileType | null) {
+    // Switching a JSON self-attestation back to "Self-attestation" restores its answers.
+    const formAnswers =
+      type === 'self-attestation' ? this.profileById(profileId)?.selfAttestation?.answers ?? null : null;
     this.fileClassifications.update((list) =>
       list.map((fc) =>
         fc.profileId === profileId
-          ? { ...fc, type, certName: null, coveredDomains: [] }
+          ? { ...fc, type, certName: null, coveredDomains: [], answers: formAnswers }
           : fc
       )
     );
+  }
+
+  private profileById(profileId: number): ComplianceProfile | undefined {
+    return (this.selectedRow?.complianceProfiles ?? []).find((p: ComplianceProfile) => p.id === profileId);
+  }
+
+  // Rows of a JSON self-attestation, in form order, for the document panel.
+  answerRows(profile: ComplianceProfile | null | undefined): { code: string; answer: string; remark: string }[] {
+    const sa = profile?.selfAttestation;
+    if (!sa) return [];
+    return Object.entries(sa.answers ?? {}).map(([code, answer]) => ({
+      code,
+      answer,
+      remark: sa.remarks?.[code] ?? '',
+    }));
+  }
+
+  yesCount(profile: ComplianceProfile | null | undefined): number {
+    return this.answerRows(profile).filter((r) => r.answer === 'yes').length;
   }
 
   onCertChange(profileId: number, certName: string) {
@@ -827,6 +902,7 @@ export class ModalProductDetails implements OnInit {
       validUntil: this.request_expiration_date,
       idToken,
       labelLevel: this.tableCriteria.labelCode(),
+      certificateOverrides: this.tableCriteria.activeOverrides(),
       response_uri: `${this.issuerService.marketPlaceURL}/admin/uploadcertificate/${productSpecUrn(this.selectedRow.id_PO)}`,
     };
 

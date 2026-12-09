@@ -1,11 +1,15 @@
-import { Component, computed, inject, input, signal } from '@angular/core';
+import { Component, computed, inject, input, model, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { ButtonModule } from 'primeng/button';
+import { InputTextModule } from 'primeng/inputtext';
 import { TableModule } from 'primeng/table';
 import { TagModule } from 'primeng/tag';
-import { ComplianceProfile } from '@models/compliances';
+import { CertificateOverride, ComplianceProfile } from '@models/compliances';
 import { ApiServices } from '@services/api.service';
 import { CompliancesCriteraRes } from '@models/compliancesCriteria.model';
 import {
   allFilesClassified,
+  answeredYes,
   CATEGORY_TO_DOMAIN,
   certCovers,
   criterionNumber,
@@ -26,12 +30,17 @@ interface ComplianceData {
   coverage: Coverage;
   compliance: ComplianceValue;
   document: ComplianceProfile | undefined;
+  // The certificate behind a 'certified' row, so the certifier can refuse its coverage.
+  certificate: string | null;
+  certificateProfileId: number | null;
+  // Certificate coverage the certifier refused for this criterion.
+  notAccepted: CertificateOverride[];
 }
 
 @Component({
   selector: 'app-table-compliance-criteria',
   standalone: true,
-  imports: [TableModule, TagModule],
+  imports: [TableModule, TagModule, FormsModule, ButtonModule, InputTextModule],
   template: `
     <p-table [value]="complianceData()" class="p-datatable-sm">
       <ng-template pTemplate="header">
@@ -55,11 +64,42 @@ interface ComplianceData {
           <td class="text-sm">{{ row.criteria }}</td>
           <td style="width: 140px;">
             <p-tag [value]="coverageLabel(row.coverage)" [severity]="coverageSeverity(row.coverage)" styleClass="text-xs" />
+            @if (editable() && row.coverage === 'certified') {
+            <a class="block text-xs text-gray-500 underline cursor-pointer mt-1" (click)="startOverride(row)">Not accepted…</a>
+            }
+            @for (o of row.notAccepted; track o.complianceProfileId) {
+            <div class="text-xs text-amber-700 mt-1">
+              {{ o.certificate }} not accepted: {{ o.reason }}
+              @if (editable()) {
+              <a class="underline cursor-pointer ml-1" (click)="restoreOverride(o)">restore</a>
+              }
+            </div>
+            }
           </td>
           <td class="text-xs text-gray-500 truncate">{{ row.document?.fileName ?? '—' }}</td>
         </tr>
       </ng-template>
     </p-table>
+
+    @if (editing(); as e) {
+    <div class="mt-4 p-3 bg-gray-50 border border-gray-200 rounded text-sm flex flex-col gap-2">
+      <div>
+        Not accepting <b>{{ e.certificate }}</b> as covering <b>{{ e.criterionCode }}</b>. The criterion stays covered
+        only if the provider self-attested it. Self-attestation answers can't be overridden.
+      </div>
+      <input
+        pInputText
+        class="w-full"
+        placeholder="Reason (required), e.g. the certificate's scope excludes this site"
+        [ngModel]="reasonDraft()"
+        (ngModelChange)="reasonDraft.set($event)"
+      />
+      <div class="flex gap-2">
+        <p-button label="Confirm" size="small" [disabled]="!reasonDraft().trim()" (onClick)="confirmOverride()" />
+        <p-button label="Cancel" size="small" [text]="true" (onClick)="editing.set(null)" />
+      </div>
+    </div>
+    }
 
     @if (gapGuidance()) {
     <div class="mt-4 p-3 bg-amber-50 border border-amber-200 rounded text-sm text-amber-800">
@@ -81,6 +121,13 @@ export class TableComplianceCriteriaComponent {
 
   documents = input<ComplianceProfile[]>([]);
   fileClassifications = input<FileClassification[]>([]);
+  // Certificate coverage the certifier refused, criterion by criterion (two-way bound to the modal).
+  certificateOverrides = model<CertificateOverride[]>([]);
+  // False when the table is shown read-only.
+  editable = input<boolean>(true);
+
+  editing = signal<Omit<CertificateOverride, 'reason'> | null>(null);
+  reasonDraft = signal('');
 
   // Criteria come from the backend. Some are Professional-tier (labelLevel 'P') even within the
   // Cybersecurity category — CS-20 in particular (intentional). They stay grouped with CS but are
@@ -95,7 +142,8 @@ export class TableComplianceCriteriaComponent {
 
   // Auto-derive per-criterion coverage from the document classifications.
   // certified  = a classified certificate covers this criterion (via the cert->criteria map)
-  // self-attested = a self-attestation document covers this criterion's domain
+  // self-attested = a self-attestation covers this criterion: per criterion when it came as JSON
+  //                 (answered "yes"), else by the domains the certifier checked on a PDF
   // gap        = neither
   complianceData = computed<ComplianceData[]>(() => {
     const classifications = this.fileClassifications();
@@ -105,11 +153,18 @@ export class TableComplianceCriteriaComponent {
       const domain = CATEGORY_TO_DOMAIN[c.category];
       const num = criterionNumber(c.code);
 
+      const refused = this.certificateOverrides().filter((o) => o.criterionCode === c.code);
+      // The first certificate covering this criterion whose coverage the certifier hasn't refused.
       const certFc = classifications.find(
-        (fc) => fc.type === 'certificate' && certCovers(fc.certName, domain, num)
+        (fc) =>
+          fc.type === 'certificate' &&
+          certCovers(fc.certName, domain, num) &&
+          !refused.some((o) => o.complianceProfileId === fc.profileId)
       );
       const selfFc = classifications.find(
-        (fc) => fc.type === 'self-attestation' && !!domain && fc.coveredDomains.includes(domain)
+        (fc) =>
+          fc.type === 'self-attestation' &&
+          (fc.answers ? answeredYes(fc, c.code) : !!domain && fc.coveredDomains.includes(domain))
       );
 
       let coverage: Coverage = 'gap';
@@ -137,6 +192,16 @@ export class TableComplianceCriteriaComponent {
         coverage,
         compliance,
         document,
+        certificate: certFc?.certName ?? null,
+        certificateProfileId: certFc?.profileId ?? null,
+        notAccepted: refused.filter((o) =>
+          classifications.some(
+            (fc) =>
+              fc.profileId === o.complianceProfileId &&
+              fc.type === 'certificate' &&
+              certCovers(fc.certName, domain, num)
+          )
+        ),
       };
     });
   });
@@ -239,6 +304,43 @@ export class TableComplianceCriteriaComponent {
   // Rows fed to the backend payload (only met criteria; the modal filters out 'No').
   getCompliaceData() {
     return this.complianceData();
+  }
+
+  // Overrides that still apply (the document is still classified as a certificate covering that
+  // criterion). Sent with the validation.
+  activeOverrides = computed<CertificateOverride[]>(() =>
+    this.complianceData().flatMap((r) => r.notAccepted)
+  );
+
+  startOverride(row: ComplianceData) {
+    if (!row.certificate || row.certificateProfileId === null) return;
+    this.reasonDraft.set('');
+    this.editing.set({
+      criterionCode: row.code,
+      complianceProfileId: row.certificateProfileId,
+      certificate: row.certificate,
+    });
+  }
+
+  confirmOverride() {
+    const e = this.editing();
+    const reason = this.reasonDraft().trim();
+    if (!e || !reason) return;
+    this.certificateOverrides.update((list) => [
+      ...list.filter(
+        (o) => !(o.criterionCode === e.criterionCode && o.complianceProfileId === e.complianceProfileId)
+      ),
+      { ...e, reason },
+    ]);
+    this.editing.set(null);
+  }
+
+  restoreOverride(o: CertificateOverride) {
+    this.certificateOverrides.update((list) =>
+      list.filter(
+        (x) => !(x.criterionCode === o.criterionCode && x.complianceProfileId === o.complianceProfileId)
+      )
+    );
   }
 
   coverageLabel(coverage: Coverage): string {

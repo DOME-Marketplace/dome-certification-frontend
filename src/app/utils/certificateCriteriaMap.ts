@@ -16,16 +16,19 @@ export interface FileClassification {
   type: FileType | null;
   certName: string | null;
   coveredDomains: Domain[];
+  // Per-criterion answers of a self-attestation sent as JSON (code -> 'yes' | 'no'). When set, they
+  // decide coverage criterion by criterion instead of the domain checkboxes. Null for PDFs.
+  answers: Record<string, string> | null;
 }
 
 // A single document is "decided" when the certifier has classified it enough to act on:
 //   certificate      -> a certificate is selected
-//   self-attestation -> at least one domain is checked
+//   self-attestation -> at least one domain is checked, or per-criterion answers came with it (JSON)
 //   discarded        -> explicitly set aside (always complete; excluded from coverage)
 //   null             -> still undecided
 export function isFileClassificationComplete(fc: FileClassification): boolean {
   if (fc.type === 'certificate') return !!fc.certName;
-  if (fc.type === 'self-attestation') return fc.coveredDomains.length > 0;
+  if (fc.type === 'self-attestation') return !!fc.answers || fc.coveredDomains.length > 0;
   if (fc.type === 'discarded') return true;
   return false;
 }
@@ -91,4 +94,9 @@ export function certCovers(certName: string | null, domain: Domain | undefined, 
 export function criterionNumber(code: string): number {
   const n = parseInt((code || '').split('-')[1], 10);
   return Number.isNaN(n) ? -1 : n;
+}
+
+// A self-attestation answered "yes" for this criterion code in its JSON answers.
+export function answeredYes(fc: FileClassification, code: string): boolean {
+  return !!fc.answers && fc.answers[code] === 'yes';
 }
