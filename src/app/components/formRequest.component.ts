@@ -221,7 +221,7 @@ interface City {
               mode="advanced"
               (onSelect)="onFileUpload($event)"
               [multiple]="true"
-              accept=".pdf"
+              accept=".pdf,.json"
               [maxFileSize]="10000000"
               (onClear)="onFileUploadCancel($event)"
               uploadStyleClass="hidden"
