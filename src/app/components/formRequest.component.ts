@@ -99,7 +99,7 @@ interface City {
               </div>
 
               <div class="flex flex-col gap-8">
-                <p class="m-0">1. Product Information</p>
+                <p class="m-0">Product Information</p>
 
                 <div class="w-full">
                   <span class="p-float-label w-full">
@@ -168,39 +168,6 @@ interface City {
                     form.get('service_version')?.hasError('required')){
 
                     <small id="service_version-error" class="ml-2 p-error">
-                      {{ errorMessages.required }}
-                    </small>
-                    }
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex flex-col gap-8">
-                <p class="m-0">2. Compliance Level Information</p>
-                <div class="grid md:grid-cols-2 grid-cols-1 gap-8">
-                  <div class="w-full">
-                    <span class="p-float-label w-full">
-                      <p-dropdown
-                        id="requested-compliance-level"
-                        formControlName="requested_compliance_level"
-                        [options]="complianceLevelOptions"
-                        optionLabel="label"
-                        optionValue="value"
-                        optionDisabled="disabled"
-                        placeholder="Requested Compliance Level *"
-                        styleClass="w-full"
-                      />
-
-                      <label for="requested-compliance-level"
-                        >Requested Compliance Level *</label
-                      >
-                    </span>
-                    @if(form.get('requested_compliance_level')?.touched &&
-                    form.get('requested_compliance_level')?.hasError('required')){
-                    <small
-                      id="requested_compliance_level-error"
-                      class="ml-2 p-error"
-                    >
                       {{ errorMessages.required }}
                     </small>
                     }
@@ -297,7 +264,6 @@ export class FormRequestComponent implements OnInit {
     service_name: ['', [Validators.required, Validators.maxLength(55)]],
     service_version: ['', Validators.required],
     id_PO: ['', [Validators.required, Validators.maxLength(55)]],
-    requested_compliance_level: ['Baseline', Validators.required],
   });
   uploadedFiles: any[] = [];
   countries: City[] = countries;
@@ -305,20 +271,6 @@ export class FormRequestComponent implements OnInit {
   //crear un signal para manejar el estado de carga
   loading = signal<boolean>(false);
   invalidFileUpload = false;
-
-  complianceLevelOptions = [
-    { label: 'Baseline', value: 'Baseline', disabled: false },
-    {
-      label: 'Professional (Not available)',
-      value: 'Professional',
-      disabled: true,
-    },
-    {
-      label: 'Professional + (Not available)',
-      value: 'Professional +',
-      disabled: true,
-    },
-  ];
 
   user: User | null = null;
 
@@ -378,10 +330,8 @@ export class FormRequestComponent implements OnInit {
       formData.append('email_organization', organization_email);
       formData.append('VAT_ID', organization_id);
       formData.append('ISO_Country_Code', organization_country_code);
-      formData.append(
-        'requested_compliance_level',
-        this.form.get('requested_compliance_level')?.value
-      );
+      // The API still requires this field; the label level is computed at validation, not requested.
+      formData.append('requested_compliance_level', 'Baseline');
 
       this.uploadedFiles.forEach((file) => {
         formData.append('files', file, file.name);
@@ -473,8 +423,5 @@ export class FormRequestComponent implements OnInit {
         });
       },
     });
-  }
-  isOptionDisabled(option: any) {
-    return option.value !== this.complianceLevelOptions[0].value;
   }
 }

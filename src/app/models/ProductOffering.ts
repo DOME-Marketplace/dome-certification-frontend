@@ -59,6 +59,7 @@ export interface ResPO {
   iso_Country_Code: string;
   compliances: Compliances[];
   requestedComplianceLevel: { value: string };
+  issuedLabelLevel?: string | null;
 }
 
 export interface Issuer {

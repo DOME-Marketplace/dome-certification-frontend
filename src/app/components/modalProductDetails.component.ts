@@ -251,7 +251,7 @@ import { productSpecUrn } from '@utils/productUrn';
                       handleShowCompliaceValidatedModal(this.selectedRow.id)
                     "
                   >
-                    {{ selectedRow?.requestedComplianceLevel?.value }}
+                    {{ issuedLevelLabel(selectedRow?.issuedLabelLevel) }}
                   </li>
                 </ul>
                 <!-- <ul>
@@ -963,5 +963,11 @@ export class ModalProductDetails implements OnInit {
 
   eventToParent() {
     this.updateTableFromChild.emit();
+  }
+
+  // Level the issued label carries; older validations didn't record it.
+  issuedLevelLabel(level?: string | null): string {
+    const labels: Record<string, string> = { BL: 'Baseline', P: 'Professional', PP: 'Professional+' };
+    return level ? labels[level] ?? level : 'Not recorded';
   }
 }
